@@ -268,6 +268,60 @@ def test_init_state_writes_and_returns_state(tmp_path):
     assert reloaded == state
 
 
+@pytest.mark.parametrize(
+    "commit_message,is_major",
+    [
+        # Only minor and patch bumps (one with a "v"-prefixed old version).
+        (
+            "Updates `coverage` from 7.17.4 to 7.18.0\n"
+            "Updates `https://github.com/rvben/rumdl-pre-commit` from v0.3.5 to 0.3.10\n"
+            "---\nupdated-dependencies:\n"
+            "- dependency-name: coverage\n"
+            "- dependency-name: https://github.com/rvben/rumdl-pre-commit\n",
+            False,
+        ),
+        # One major bump makes the whole group major.
+        (
+            "Updates `coverage` from 7.17.4 to 7.18.0\n"
+            "Updates `pillow` from 12.0.0 to 13.0.0\n"
+            "---\nupdated-dependencies:\n"
+            "- dependency-name: coverage\n"
+            "- dependency-name: pillow\n",
+            True,
+        ),
+        # A dependency without a "from X to Y" line can't be classified.
+        (
+            "Updates `coverage` from 7.17.4 to 7.18.0\n"
+            "Updates the requirements on [foo](https://example.com) to permit the latest version.\n"
+            "---\nupdated-dependencies:\n"
+            "- dependency-name: coverage\n"
+            "- dependency-name: foo\n",
+            True,
+        ),
+    ],
+)
+def test_init_state_classifies_group_update_from_commit_message(
+    tmp_path, commit_message, is_major
+):
+    group_pr = {
+        "repository": {"nameWithOwner": "beeware/toga"},
+        "number": 4941,
+        "title": 'Bump the "dependencies" group with 2 updates across multiple ecosystems',
+        "url": "https://github.com/beeware/toga/pull/4941",
+        "body": "",
+        "createdAt": "2026-12-06T00:00:00Z",
+    }
+    with (
+        patch("poll.discover_prs", return_value=[group_pr]),
+        patch("poll.fetch_commit_messages", return_value=commit_message) as mock_fetch,
+    ):
+        state = init_state(
+            orgs=["beeware"], hours=24, state_file=str(tmp_path / "state.json")
+        )
+    mock_fetch.assert_called_once_with("beeware/toga", 4941)
+    assert state["prs"][0]["is_major"] is is_major
+
+
 def test_save_state_then_load_state_roundtrip(tmp_path):
     state_file = str(tmp_path / "state.json")
     state = {"generated_at": "2026-09-21T00:00:00Z", "orgs": ["beeware"], "prs": []}
@@ -300,7 +354,10 @@ def test_classify_checks_all_passing():
 
 
 def test_classify_checks_one_failed():
-    checks = [{"bucket": "pass"}, {"bucket": "fail"}]
+    checks = [
+        {"bucket": "pass"},
+        {"bucket": "fail", "link": "https://github.com/o/r/actions/runs/1/job/2"},
+    ]
     assert classify_checks(checks) == "failed"
 
 
@@ -310,7 +367,10 @@ def test_classify_checks_one_pending():
 
 
 def test_classify_checks_failed_takes_priority_over_pending():
-    checks = [{"bucket": "pending"}, {"bucket": "fail"}]
+    checks = [
+        {"bucket": "pending"},
+        {"bucket": "fail", "link": "https://github.com/o/r/actions/runs/1/job/2"},
+    ]
     assert classify_checks(checks) == "failed"
 
 
@@ -854,6 +914,31 @@ def test_poll_once_does_not_rerun_precommit_failure(tmp_path):
     mock_approve.assert_not_called()
 
 
+def test_poll_once_does_not_rerun_non_actions_failure(tmp_path):
+    # `gh run rerun` can only restart GitHub Actions runs, not e.g. a
+    # Read the Docs build.
+    state_file = str(tmp_path / "state.json")
+    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    failed_checks = [
+        {
+            "bucket": "fail",
+            "name": "docs/readthedocs.org:beeware-docs-tools",
+            "workflow": "",
+            "link": "https://app.readthedocs.org/projects/beeware-docs-tools/builds/1/",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed_checks),
+        patch("poll.rerun_failed_run") as mock_rerun,
+    ):
+        result = poll_once(state, state_file)
+    record = result["prs"][0]
+    assert record["status"] == "failed_external"
+    assert record["last_error"] is None
+    mock_rerun.assert_not_called()
+
+
 # --- restarted_this_pass tracking ---------------------------------------
 
 
@@ -961,7 +1046,7 @@ def test_render_report_header_and_counts():
     assert report.startswith("## Dependabot CI Status — 2026-10-25T21:00:00Z")
     assert (
         "Approved: 1   Awaiting manual approval: 1   Pending: 1   Retrying: 1   "
-        "Gave up: 1 (restart limit: 0, pre-commit: 1, gh errors: 0)   "
+        "Gave up: 1 (restart limit: 0, pre-commit: 1, non-Actions: 0, gh errors: 0)   "
         "Restarted this pass: 1"
     ) in report
 
@@ -1314,7 +1399,10 @@ def test_render_report_error_limit_label_and_count():
     }
     report = render_report(state, now="t")
     assert "— gave up (gh errors, needs manual check)" in report
-    assert "Gave up: 1 (restart limit: 0, pre-commit: 0, gh errors: 1)" in report
+    assert (
+        "Gave up: 1 (restart limit: 0, pre-commit: 0, non-Actions: 0, gh errors: 1)"
+        in report
+    )
 
 
 def test_main_set_analysis_unknown_pr_exits(tmp_path):
@@ -1431,7 +1519,9 @@ def test_poll_once_rechecks_transient_states(tmp_path, status, restart_count):
     mock_approve.assert_called_once()
 
 
-@pytest.mark.parametrize("status", ["failed_limit_reached", "failed_precommit"])
+@pytest.mark.parametrize(
+    "status", ["failed_limit_reached", "failed_precommit", "failed_external"]
+)
 def test_poll_once_detects_manual_restart(tmp_path, status):
     state_file = str(tmp_path / "state.json")
     record = _base_record(status=status, restart_count=2)

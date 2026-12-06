@@ -11,9 +11,15 @@ restart flaky failures (up to 2 times per PR), auto-approve PRs that pass CI
 (except major-version bumps, which need manual review), and report status
 every cycle until every PR is approved, merged, or closed.
 
+A grouped update ("Bump the ... group with N updates") is classified from
+the "Updates `x` from A to B" lines in its Dependabot commit message: it's a
+major bump if any of those bumps is, or if any bump can't be parsed.
+
 Pre-commit failures are never restarted: a failing pre-commit check is
 deterministic (a hook rejected the change), so the script marks the PR
-"gave up" and leaves it for a human to fix.
+"gave up" and leaves it for a human to fix. The same goes for a failed check
+that isn't a GitHub Actions run (e.g. a Read the Docs build), which `gh run
+rerun` can't restart.
 
 **"Gave up" and "awaiting manual approval" are transient states.** The
 script re-checks those PRs on every pass. A human may restart CI, push a
@@ -66,10 +72,11 @@ a PR `body` for release-note analysis), and pipe it through `python3 -c` /
       Set the bash tool timeout to at least 900000 ms. The script waits 10
       minutes, then checks CI on every unresolved PR (including gave-up PRs
       and majors awaiting approval), reruns failed jobs (up to the 2-restart
-      limit, never for pre-commit failures), approves passing non-major PRs
-      that you haven't already approved on GitHub, detects manual approval
-      of major bumps, detects externally resolved PRs, and prints the
-      report. The report's timestamp is when the check actually ran.
+      limit, never for pre-commit or non-Actions failures), approves
+      passing non-major PRs that you haven't already approved on GitHub,
+      detects manual approval of major bumps, detects externally resolved
+      PRs, and prints the report. The report's timestamp is when the check
+      actually ran.
 
    b. If the report contains `ANALYSIS PENDING` for any major bump, do the
       release-note analysis (step 3) for each of them and store it. Only
@@ -113,6 +120,9 @@ a PR `body` for release-note analysis), and pipe it through `python3 -c` /
      a human restart is picked up on the next pass.
    - `gave up (pre-commit failed, needs manual fix)`: pre-commit failed, so
      no restart was attempted.
+   - `gave up (non-Actions check failed, needs manual restart)`: a check
+     outside GitHub Actions (e.g. Read the Docs) failed, so no restart was
+     attempted. Restart it on that service.
    - `gave up (gh errors, needs manual check)`: `gh` failed on 3 polls in a
      row for that PR. Normal handling resumes once `gh` succeeds again.
 

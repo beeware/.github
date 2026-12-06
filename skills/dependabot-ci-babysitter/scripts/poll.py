@@ -95,6 +95,31 @@ def is_major_bump(old_version: str, new_version: str) -> bool:
     return old_parsed[0] != new_parsed[0]
 
 
+# A group update's commit message lists every bump on its own line, e.g.
+#   "Updates `coverage` from 7.17.4 to 7.17.5"
+# followed by an `updated-dependencies:` metadata block with one
+# "- dependency-name: ..." entry per bump.
+_GROUP_UPDATE_RE = re.compile(
+    r"^Updates `[^`]+` from (?P<old>\S+) to (?P<new>\S+)\s*$", re.MULTILINE
+)
+_UPDATED_DEPENDENCY_RE = re.compile(r"^- dependency-name:", re.MULTILINE)
+
+
+def is_major_group_update(commit_messages: str) -> bool:
+    """Classify a Dependabot group update from its commit message(s).
+
+    The group is major if any of its bumps is major. Conservative: it's also
+    treated as major if no bumps can be parsed, or if the number of parsed
+    bumps doesn't match the number of metadata entries (e.g. an "Updates the
+    requirements on ..." line, which has no old/new version pair).
+    """
+    bumps = _GROUP_UPDATE_RE.findall(commit_messages)
+    entries = _UPDATED_DEPENDENCY_RE.findall(commit_messages)
+    if not bumps or len(bumps) != len(entries):
+        return True
+    return any(is_major_bump(old, new) for old, new in bumps)
+
+
 class GhError(RuntimeError):
     """Raised when a `gh` CLI invocation fails."""
 
@@ -135,8 +160,23 @@ def discover_prs(orgs: list[str], since_iso: str) -> list[dict]:
     return json.loads(output)
 
 
-def build_pr_record(pr: dict) -> dict:
-    """Convert a raw `gh search prs` PR dict into a tracked-PR record."""
+def fetch_commit_messages(repo: str, number: int) -> str:
+    """The commit message bodies of a PR, joined.
+
+    Used for group updates: the commit message lists every bump, while the PR
+    body can be truncated at GitHub's 65,536-character limit.
+    """
+    output = run_gh(["pr", "view", str(number), "--repo", repo, "--json", "commits"])
+    commits = json.loads(output).get("commits", [])
+    return "\n".join(c.get("messageBody") or "" for c in commits)
+
+
+def build_pr_record(pr: dict, commit_messages: str | None = None) -> dict:
+    """Convert a raw `gh search prs` PR dict into a tracked-PR record.
+
+    `commit_messages` is used to classify a group update, whose title has no
+    version pair. Without it, a group update is treated as major.
+    """
     bump = parse_bump_title(pr["title"])
     if bump is not None:
         dependency = bump.dependency
@@ -147,7 +187,10 @@ def build_pr_record(pr: dict) -> dict:
         dependency = None
         old_version = None
         new_version = None
-        is_major = True  # can't classify -> conservative
+        if commit_messages is None:
+            is_major = True  # can't classify -> conservative
+        else:
+            is_major = is_major_group_update(commit_messages)
 
     return {
         "repo": pr["repository"]["nameWithOwner"],
@@ -176,11 +219,20 @@ def init_state(orgs: list[str], hours: int, state_file: str) -> dict:
     )
     since_iso = since.strftime("%Y-%m-%d")
     raw_prs = discover_prs(orgs=orgs, since_iso=since_iso)
+    records = []
+    for pr in raw_prs:
+        commit_messages = None
+        if parse_bump_title(pr["title"]) is None:
+            # A group update: its title has no versions to compare.
+            commit_messages = fetch_commit_messages(
+                pr["repository"]["nameWithOwner"], pr["number"]
+            )
+        records.append(build_pr_record(pr, commit_messages))
     state = {
         # When the whole babysitting run began; preserved across every poll.
         "started_at": _utcnow().isoformat(timespec="seconds"),
         "orgs": orgs,
-        "prs": [build_pr_record(pr) for pr in raw_prs],
+        "prs": records,
     }
     save_state(state_file, state)
     return state
@@ -228,16 +280,21 @@ def is_precommit_check(check: dict) -> bool:
 def classify_checks(checks: list[dict]) -> str:
     """Classify a PR's overall CI status from its individual checks.
 
-    Returns one of: "no_checks", "failed_precommit", "failed", "pending",
-    "passing". A pre-commit failure takes priority over other failures:
-    rerunning other (possibly flaky) jobs can't make the PR pass while
-    pre-commit is failing, so no restarts should be spent on it.
+    Returns one of: "no_checks", "failed_precommit", "failed_external",
+    "failed", "pending", "passing". A pre-commit failure takes priority over
+    other failures: rerunning other (possibly flaky) jobs can't make the PR
+    pass while pre-commit is failing, so no restarts should be spent on it.
+    The same goes for "failed_external", a failed check that isn't a GitHub
+    Actions run (e.g. a Read the Docs build), which `gh run rerun` can't
+    restart.
     """
     if not checks:
         return "no_checks"
     failed = [c for c in checks if c.get("bucket") == "fail"]
     if any(is_precommit_check(c) for c in failed):
         return "failed_precommit"
+    if any(run_id_from_link(c.get("link") or "") is None for c in failed):
+        return "failed_external"
     if failed:
         return "failed"
     buckets = {c.get("bucket") for c in checks}
@@ -376,14 +433,20 @@ def poll_once(state: dict, state_file: str) -> dict:
                         record["approved"] = True
                     record["resolved"] = record["approved"]
                 elif bucket in ("pending", "no_checks"):
-                    if previous_status in ("failed_limit_reached", "failed_precommit"):
+                    if previous_status in (
+                        "failed_limit_reached",
+                        "failed_precommit",
+                        "failed_external",
+                    ):
                         # CI went from failed back to running: a human
                         # restarted it or pushed a fix.
                         record["manually_restarted"] = True
                     record["status"] = "pending"
-                elif bucket == "failed_precommit":
-                    # Deterministic failure: never rerun, needs a human fix.
-                    record["status"] = "failed_precommit"
+                elif bucket in ("failed_precommit", "failed_external"):
+                    # A rerun can't fix these: pre-commit failures are
+                    # deterministic, and `gh run rerun` can't restart a
+                    # check outside GitHub Actions. Leave them for a human.
+                    record["status"] = bucket
                     record["manually_restarted"] = False
                 elif bucket == "failed":
                     record["manually_restarted"] = False
@@ -417,7 +480,12 @@ POLL_INTERVAL_SECONDS = 600
 # Statuses where the script has stopped acting and a human must intervene.
 # They are transient: every pass re-checks them in case CI was restarted,
 # a fix was pushed, or gh started working again.
-GAVE_UP_STATUSES = ("failed_limit_reached", "failed_precommit", "error_limit_reached")
+GAVE_UP_STATUSES = (
+    "failed_limit_reached",
+    "failed_precommit",
+    "failed_external",
+    "error_limit_reached",
+)
 
 
 def loop_should_continue(state: dict) -> bool:
@@ -461,6 +529,8 @@ def _status_label(record: dict) -> str:
         return "gave up (failed after restart limit, needs manual restart)"
     if status == "failed_precommit":
         return "gave up (pre-commit failed, needs manual fix)"
+    if status == "failed_external":
+        return "gave up (non-Actions check failed, needs manual restart)"
     if status == "error_limit_reached":
         return "gave up (gh errors, needs manual check)"
     return status
@@ -505,6 +575,7 @@ def render_report(state: dict, now: str | None = None) -> str:
         f"Gave up: {sum(1 for p in tracked if p['status'] in GAVE_UP_STATUSES)} "
         f"(restart limit: {count('failed_limit_reached')}, "
         f"pre-commit: {count('failed_precommit')}, "
+        f"non-Actions: {count('failed_external')}, "
         f"gh errors: {count('error_limit_reached')})   "
         f"Restarted this pass: {sum(1 for p in tracked if p.get('restarted_this_pass'))}",
         "",
