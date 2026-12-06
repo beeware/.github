@@ -2,22 +2,35 @@
 import json
 import os
 import subprocess
-import tempfile
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
-
-from poll import BumpInfo, parse_bump_title, is_major_bump
-from poll import GhError, run_gh, discover_prs
-from poll import build_pr_record, init_state, load_state, save_state
 from poll import (
-    fetch_pr_checks,
+    MAX_CONSECUTIVE_ERRORS,
+    BumpInfo,
+    GhError,
+    approve_pr,
+    build_pr_record,
+    check_pr_still_open,
     classify_checks,
+    discover_prs,
     failed_run_urls,
+    fetch_pr_checks,
+    has_manual_approval,
+    init_state,
+    is_major_bump,
+    is_precommit_check,
+    load_state,
+    loop_should_continue,
+    main,
+    parse_bump_title,
+    poll_once,
+    render_report,
+    rerun_failed_run,
+    run_gh,
     run_id_from_link,
+    save_state,
 )
-from poll import rerun_failed_run, approve_pr, check_pr_still_open
-from poll import poll_once
 
 
 @pytest.fixture(autouse=True)
@@ -27,19 +40,25 @@ def _no_real_review_lookup(request):
     if "already_approved_by_me" in name or "has_manual_approval" in name:
         yield
         return
-    with patch("poll.already_approved_by_me", return_value=False), \
-         patch("poll.has_manual_approval", return_value=False):
+    with (
+        patch("poll.already_approved_by_me", return_value=False),
+        patch("poll.has_manual_approval", return_value=False),
+    ):
         yield
 
 
 def test_parse_bump_title_simple():
     result = parse_bump_title("Bump foo from 1.2.3 to 1.2.4")
-    assert result == BumpInfo(dependency="foo", old_version="1.2.3", new_version="1.2.4")
+    assert result == BumpInfo(
+        dependency="foo", old_version="1.2.3", new_version="1.2.4"
+    )
 
 
 def test_parse_bump_title_scoped_dependency():
     result = parse_bump_title("Bump @actions/checkout from 3.5.0 to 4.0.0")
-    assert result == BumpInfo(dependency="@actions/checkout", old_version="3.5.0", new_version="4.0.0")
+    assert result == BumpInfo(
+        dependency="@actions/checkout", old_version="3.5.0", new_version="4.0.0"
+    )
 
 
 def test_parse_bump_title_group_update_returns_none():
@@ -54,12 +73,16 @@ def test_parse_bump_title_non_dependabot_title_returns_none():
 
 def test_parse_bump_title_with_path_suffix():
     result = parse_bump_title("Bump foo from 1.0.0 to 1.0.1 in /frontend")
-    assert result == BumpInfo(dependency="foo", old_version="1.0.0", new_version="1.0.1")
+    assert result == BumpInfo(
+        dependency="foo", old_version="1.0.0", new_version="1.0.1"
+    )
 
 
 def test_parse_bump_title_with_nested_path_suffix():
     result = parse_bump_title("Bump foo from 1.0.0 to 1.0.1 in /packages/core")
-    assert result == BumpInfo(dependency="foo", old_version="1.0.0", new_version="1.0.1")
+    assert result == BumpInfo(
+        dependency="foo", old_version="1.0.0", new_version="1.0.1"
+    )
 
 
 def test_is_major_bump_true_on_major_change():
@@ -79,23 +102,29 @@ def test_is_major_bump_conservative_on_unparseable_version():
     assert is_major_bump("v2", "20230101") is True
 
 
-@pytest.mark.parametrize("old, new", [
-    ("1.4.0", "1.4.0.post1"),        # post-release of the same version
-    ("1.3.0", "1.4.0.post1"),        # minor bump to a post-release
-    ("1.4.0.post1", "1.4.0.post2"),  # post-release to post-release
-    ("1.4.0.post1", "1.4.1"),        # post-release to patch
-    ("1.4.0", "1.4.0post1"),         # PEP 440 alternate spellings
-    ("1.4.0", "1.4.0-post1"),
-    ("1.4.0", "1.4.0.POST1"),
-])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("1.4.0", "1.4.0.post1"),  # post-release of the same version
+        ("1.3.0", "1.4.0.post1"),  # minor bump to a post-release
+        ("1.4.0.post1", "1.4.0.post2"),  # post-release to post-release
+        ("1.4.0.post1", "1.4.1"),  # post-release to patch
+        ("1.4.0", "1.4.0post1"),  # PEP 440 alternate spellings
+        ("1.4.0", "1.4.0-post1"),
+        ("1.4.0", "1.4.0.POST1"),
+    ],
+)
 def test_is_major_bump_false_on_post_release_without_major_change(old, new):
     assert is_major_bump(old, new) is False
 
 
-@pytest.mark.parametrize("old, new", [
-    ("1.2.0", "2.0.1.post1"),
-    ("1.4.0.post1", "2.0.0"),
-])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("1.2.0", "2.0.1.post1"),
+        ("1.4.0.post1", "2.0.0"),
+    ],
+)
 def test_is_major_bump_true_on_post_release_with_major_change(old, new):
     assert is_major_bump(old, new) is True
 
@@ -150,7 +179,9 @@ def test_discover_prs_builds_search_command_and_parses_json():
         }
     ]
     with patch("poll.run_gh", return_value=json.dumps(sample_prs)) as mock_run_gh:
-        result = discover_prs(orgs=["beeware", "dmgbuild"], since_iso="2026-09-20T00:00:00Z")
+        result = discover_prs(
+            orgs=["beeware", "dmgbuild"], since_iso="2026-09-20T00:00:00Z"
+        )
 
     assert result == sample_prs
     args = mock_run_gh.call_args[0][0]
@@ -224,7 +255,9 @@ def test_init_state_writes_and_returns_state(tmp_path):
         }
     ]
     with patch("poll.discover_prs", return_value=sample_prs):
-        state = init_state(orgs=["beeware", "dmgbuild"], hours=24, state_file=state_file)
+        state = init_state(
+            orgs=["beeware", "dmgbuild"], hours=24, state_file=state_file
+        )
 
     assert state["orgs"] == ["beeware", "dmgbuild"]
     assert len(state["prs"]) == 1
@@ -244,9 +277,13 @@ def test_save_state_then_load_state_roundtrip(tmp_path):
 
 def test_fetch_pr_checks_calls_gh_and_parses_json():
     sample_checks = [
-        {"name": "build", "state": "SUCCESS", "bucket": "pass",
-         "link": "https://github.com/beeware/briefcase/actions/runs/111/job/222",
-         "workflow": "CI"}
+        {
+            "name": "build",
+            "state": "SUCCESS",
+            "bucket": "pass",
+            "link": "https://github.com/beeware/briefcase/actions/runs/111/job/222",
+            "workflow": "CI",
+        }
     ]
     with patch("poll.run_gh", return_value=json.dumps(sample_checks)) as mock_run_gh:
         result = fetch_pr_checks("beeware/briefcase", 123)
@@ -323,45 +360,71 @@ def test_rerun_failed_run_raises_on_unparseable_link():
 
 
 def _reviews_json(*reviews):
-    return json.dumps({"reviews": [{"author": {"login": u}, "state": s} for u, s in reviews]})
+    return json.dumps(
+        {"reviews": [{"author": {"login": u}, "state": s} for u, s in reviews]}
+    )
 
 
 def test_already_approved_by_me_true_when_my_latest_review_is_approval():
     from poll import already_approved_by_me
-    with patch("poll.current_user", return_value="me"), \
-         patch("poll.run_gh", return_value=_reviews_json(("me", "APPROVED"))):
+
+    with (
+        patch("poll.current_user", return_value="me"),
+        patch("poll.run_gh", return_value=_reviews_json(("me", "APPROVED"))),
+    ):
         assert already_approved_by_me("o/r", 1) is True
 
 
 def test_already_approved_by_me_ignores_other_users():
     from poll import already_approved_by_me
-    with patch("poll.current_user", return_value="me"), \
-         patch("poll.run_gh", return_value=_reviews_json(("someone", "APPROVED"))):
+
+    with (
+        patch("poll.current_user", return_value="me"),
+        patch("poll.run_gh", return_value=_reviews_json(("someone", "APPROVED"))),
+    ):
         assert already_approved_by_me("o/r", 1) is False
 
 
 def test_already_approved_by_me_false_when_approval_was_dismissed():
     from poll import already_approved_by_me
-    with patch("poll.current_user", return_value="me"), \
-         patch("poll.run_gh", return_value=_reviews_json(("me", "APPROVED"), ("me", "DISMISSED"))):
+
+    with (
+        patch("poll.current_user", return_value="me"),
+        patch(
+            "poll.run_gh",
+            return_value=_reviews_json(("me", "APPROVED"), ("me", "DISMISSED")),
+        ),
+    ):
         assert already_approved_by_me("o/r", 1) is False
 
 
 def test_already_approved_by_me_comment_does_not_cancel_approval():
     from poll import already_approved_by_me
-    with patch("poll.current_user", return_value="me"), \
-         patch("poll.run_gh", return_value=_reviews_json(("me", "APPROVED"), ("me", "COMMENTED"))):
+
+    with (
+        patch("poll.current_user", return_value="me"),
+        patch(
+            "poll.run_gh",
+            return_value=_reviews_json(("me", "APPROVED"), ("me", "COMMENTED")),
+        ),
+    ):
         assert already_approved_by_me("o/r", 1) is True
 
 
 def test_poll_once_does_not_reapprove_pr_already_approved_on_github(tmp_path):
     # Simulates a restart: local state says not approved, but GitHub has our approval.
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(approved=False)]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.already_approved_by_me", return_value=True), \
-         patch("poll.approve_pr") as mock_approve:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(approved=False)],
+    }
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.already_approved_by_me", return_value=True),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     mock_approve.assert_not_called()
     assert result["prs"][0]["approved"] is True
@@ -421,10 +484,16 @@ def test_poll_once_marks_externally_resolved_when_pr_closed(tmp_path):
 
 def test_poll_once_approves_minor_bump_on_passing_ci(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(is_major=False)]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr") as mock_approve:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(is_major=False)],
+    }
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "passing"
@@ -435,10 +504,16 @@ def test_poll_once_approves_minor_bump_on_passing_ci(tmp_path):
 
 def test_poll_once_does_not_approve_major_bump_on_passing_ci(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(is_major=True)]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr") as mock_approve:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(is_major=True)],
+    }
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "passing"
@@ -451,8 +526,10 @@ def test_poll_once_does_not_approve_major_bump_on_passing_ci(tmp_path):
 def test_poll_once_marks_pending_on_pending_checks(tmp_path):
     state_file = str(tmp_path / "state.json")
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "pending"
@@ -461,11 +538,22 @@ def test_poll_once_marks_pending_on_pending_checks(tmp_path):
 
 def test_poll_once_reruns_failed_checks_and_increments_restart_count(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(restart_count=0)]}
-    failed_checks = [{"bucket": "fail", "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2"}]
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=failed_checks), \
-         patch("poll.rerun_failed_run") as mock_rerun:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(restart_count=0)],
+    }
+    failed_checks = [
+        {
+            "bucket": "fail",
+            "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed_checks),
+        patch("poll.rerun_failed_run") as mock_rerun,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "retrying"
@@ -478,11 +566,22 @@ def test_poll_once_reruns_failed_checks_and_increments_restart_count(tmp_path):
 
 def test_poll_once_marks_failed_limit_reached_after_two_restarts(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(restart_count=2)]}
-    failed_checks = [{"bucket": "fail", "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2"}]
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=failed_checks), \
-         patch("poll.rerun_failed_run") as mock_rerun:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(restart_count=2)],
+    }
+    failed_checks = [
+        {
+            "bucket": "fail",
+            "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed_checks),
+        patch("poll.rerun_failed_run") as mock_rerun,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "failed_limit_reached"
@@ -495,8 +594,10 @@ def test_poll_once_skips_already_resolved_records(tmp_path):
     state_file = str(tmp_path / "state.json")
     resolved_record = _base_record(resolved=True, status="passing", approved=True)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [resolved_record]}
-    with patch("poll.check_pr_still_open") as mock_open, \
-         patch("poll.fetch_pr_checks") as mock_checks:
+    with (
+        patch("poll.check_pr_still_open") as mock_open,
+        patch("poll.fetch_pr_checks") as mock_checks,
+    ):
         poll_once(state, state_file)
     mock_open.assert_not_called()
     mock_checks.assert_not_called()
@@ -505,9 +606,11 @@ def test_poll_once_skips_already_resolved_records(tmp_path):
 def test_poll_once_saves_state_to_file(tmp_path):
     state_file = str(tmp_path / "state.json")
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr"):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr"),
+    ):
         poll_once(state, state_file)
     assert os.path.exists(state_file)
     reloaded = load_state(state_file)
@@ -518,8 +621,10 @@ def test_poll_once_isolates_gh_error_and_still_saves_state(tmp_path):
     state_file = str(tmp_path / "state.json")
     record = _base_record(status="pending", resolved=False)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", side_effect=GhError("boom")):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", side_effect=GhError("boom")),
+    ):
         result = poll_once(state, state_file)
     updated = result["prs"][0]
     assert updated["last_error"] == "boom"
@@ -532,9 +637,11 @@ def test_poll_once_clears_last_error_on_successful_pass(tmp_path):
     state_file = str(tmp_path / "state.json")
     record = _base_record(last_error="boom")
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr"):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr"),
+    ):
         result = poll_once(state, state_file)
     updated = result["prs"][0]
     assert updated["last_error"] is None
@@ -544,16 +651,22 @@ def test_poll_once_continues_processing_later_records_after_earlier_gh_error(tmp
     state_file = str(tmp_path / "state.json")
     failing_record = _base_record(number=100)
     ok_record = _base_record(number=101, is_major=False)
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [failing_record, ok_record]}
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [failing_record, ok_record],
+    }
 
     def fake_fetch_pr_checks(repo, number):
         if number == 100:
             raise GhError("boom")
         return [{"bucket": "pass"}]
 
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", side_effect=fake_fetch_pr_checks), \
-         patch("poll.approve_pr") as mock_approve:
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", side_effect=fake_fetch_pr_checks),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
 
     first, second = result["prs"]
@@ -572,20 +685,19 @@ def test_poll_once_isolates_json_decode_error_and_still_saves_state(tmp_path):
     state_file = str(tmp_path / "state.json")
     record = _base_record(status="pending", resolved=False)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", side_effect=json.JSONDecodeError("Expecting value", "bad json", 0)):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch(
+            "poll.fetch_pr_checks",
+            side_effect=json.JSONDecodeError("Expecting value", "bad json", 0),
+        ),
+    ):
         result = poll_once(state, state_file)
     updated = result["prs"][0]
     assert updated["last_error"]
     assert isinstance(updated["last_error"], str)
     assert updated["resolved"] is False
     assert os.path.exists(state_file)
-
-
-import io
-import sys
-
-from poll import main
 
 
 def test_main_init_prints_state_json(tmp_path, capsys):
@@ -617,9 +729,11 @@ def test_main_poll_loads_state_polls_and_prints_json(tmp_path, capsys):
     }
     save_state(state_file, initial_state)
 
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr"):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr"),
+    ):
         main(["--poll", "--json", "--state-file", state_file])
 
     captured = capsys.readouterr()
@@ -633,7 +747,9 @@ def test_main_defaults_orgs_to_beeware_and_dmgbuild(tmp_path, capsys):
         main(["--init", "--state-file", state_file])
     _, kwargs = mock_discover.call_args
     # discover_prs called positionally in init_state as discover_prs(orgs=..., since_iso=...)
-    called_orgs = mock_discover.call_args.kwargs.get("orgs") or mock_discover.call_args.args[0]
+    called_orgs = (
+        mock_discover.call_args.kwargs.get("orgs") or mock_discover.call_args.args[0]
+    )
     assert called_orgs == ["beeware", "dmgbuild"]
 
 
@@ -660,11 +776,11 @@ def test_main_init_exits_cleanly_on_json_decode_error(tmp_path):
 
 # --- pre-commit failures are not retried --------------------------------
 
-from poll import is_precommit_check, render_report
-
 
 def test_is_precommit_check_matches_name():
-    assert is_precommit_check({"name": "Pre-commit checks / Pre-commit Checks", "workflow": "CI"})
+    assert is_precommit_check(
+        {"name": "Pre-commit checks / Pre-commit Checks", "workflow": "CI"}
+    )
 
 
 def test_is_precommit_check_matches_workflow():
@@ -676,13 +792,19 @@ def test_is_precommit_check_matches_precommit_ci():
 
 
 def test_is_precommit_check_false_for_other_checks():
-    assert not is_precommit_check({"name": "Test core (ubuntu, 3.12)", "workflow": "CI"})
+    assert not is_precommit_check(
+        {"name": "Test core (ubuntu, 3.12)", "workflow": "CI"}
+    )
 
 
 def test_classify_checks_precommit_failure():
     checks = [
         {"bucket": "pass", "name": "build", "workflow": "CI"},
-        {"bucket": "fail", "name": "Pre-commit checks / Pre-commit Checks", "workflow": "CI"},
+        {
+            "bucket": "fail",
+            "name": "Pre-commit checks / Pre-commit Checks",
+            "workflow": "CI",
+        },
     ]
     assert classify_checks(checks) == "failed_precommit"
 
@@ -692,24 +814,36 @@ def test_classify_checks_precommit_failure_wins_over_other_failures():
     # can't make the PR green, so don't spend restarts on it.
     checks = [
         {"bucket": "fail", "name": "Test core", "workflow": "CI"},
-        {"bucket": "fail", "name": "Pre-commit checks / Pre-commit Checks", "workflow": "CI"},
+        {
+            "bucket": "fail",
+            "name": "Pre-commit checks / Pre-commit Checks",
+            "workflow": "CI",
+        },
     ]
     assert classify_checks(checks) == "failed_precommit"
 
 
 def test_poll_once_does_not_rerun_precommit_failure(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(restart_count=0)]}
-    failed_checks = [{
-        "bucket": "fail",
-        "name": "Pre-commit checks / Pre-commit Checks",
-        "workflow": "CI",
-        "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
-    }]
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=failed_checks), \
-         patch("poll.rerun_failed_run") as mock_rerun, \
-         patch("poll.approve_pr") as mock_approve:
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(restart_count=0)],
+    }
+    failed_checks = [
+        {
+            "bucket": "fail",
+            "name": "Pre-commit checks / Pre-commit Checks",
+            "workflow": "CI",
+            "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed_checks),
+        patch("poll.rerun_failed_run") as mock_rerun,
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "failed_precommit"
@@ -722,14 +856,23 @@ def test_poll_once_does_not_rerun_precommit_failure(tmp_path):
 
 # --- restarted_this_pass tracking ---------------------------------------
 
+
 def test_poll_once_sets_restarted_this_pass_on_rerun(tmp_path):
     state_file = str(tmp_path / "state.json")
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
-    failed = [{"bucket": "fail", "name": "Test", "workflow": "CI",
-               "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2"}]
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=failed), \
-         patch("poll.rerun_failed_run"):
+    failed = [
+        {
+            "bucket": "fail",
+            "name": "Test",
+            "workflow": "CI",
+            "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed),
+        patch("poll.rerun_failed_run"),
+    ):
         result = poll_once(state, state_file)
     assert result["prs"][0]["restarted_this_pass"] is True
 
@@ -738,38 +881,77 @@ def test_poll_once_clears_restarted_this_pass_on_next_poll(tmp_path):
     state_file = str(tmp_path / "state.json")
     record = _base_record(status="retrying", restart_count=1, restarted_this_pass=True)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         result = poll_once(state, state_file)
     assert result["prs"][0]["restarted_this_pass"] is False
 
 
 # --- report rendering ---------------------------------------------------
 
+
 def _report_state():
     return {
         "generated_at": "x",
         "orgs": ["beeware"],
         "prs": [
-            _base_record(repo="beeware/toga", number=2, title="Bump b from 1.0 to 1.1",
-                         url="https://github.com/beeware/toga/pull/2",
-                         status="passing", approved=True, resolved=True),
-            _base_record(repo="beeware/toga", number=1, title="Bump a from 1.0 to 1.1",
-                         url="https://github.com/beeware/toga/pull/1",
-                         status="retrying", restart_count=1, restarted_this_pass=True),
-            _base_record(repo="beeware/briefcase", number=5, title="Bump ruff-pre-commit",
-                         url="https://github.com/beeware/briefcase/pull/5",
-                         status="failed_precommit", resolved=True),
-            _base_record(repo="beeware/briefcase", number=6, title="Bump pillow from 12.0 to 13.0",
-                         url="https://github.com/beeware/briefcase/pull/6",
-                         dependency="pillow", old_version="12.0", new_version="13.0",
-                         is_major=True, status="passing", resolved=True),
-            _base_record(repo="beeware/briefcase", number=7, title="Bump x",
-                         url="https://github.com/beeware/briefcase/pull/7",
-                         status="pending", last_error="gh exploded"),
-            _base_record(repo="beeware/briefcase", number=8, title="Bump y",
-                         url="https://github.com/beeware/briefcase/pull/8",
-                         status="externally_resolved", resolved=True, externally_resolved=True),
+            _base_record(
+                repo="beeware/toga",
+                number=2,
+                title="Bump b from 1.0 to 1.1",
+                url="https://github.com/beeware/toga/pull/2",
+                status="passing",
+                approved=True,
+                resolved=True,
+            ),
+            _base_record(
+                repo="beeware/toga",
+                number=1,
+                title="Bump a from 1.0 to 1.1",
+                url="https://github.com/beeware/toga/pull/1",
+                status="retrying",
+                restart_count=1,
+                restarted_this_pass=True,
+            ),
+            _base_record(
+                repo="beeware/briefcase",
+                number=5,
+                title="Bump ruff-pre-commit",
+                url="https://github.com/beeware/briefcase/pull/5",
+                status="failed_precommit",
+                resolved=True,
+            ),
+            _base_record(
+                repo="beeware/briefcase",
+                number=6,
+                title="Bump pillow from 12.0 to 13.0",
+                url="https://github.com/beeware/briefcase/pull/6",
+                dependency="pillow",
+                old_version="12.0",
+                new_version="13.0",
+                is_major=True,
+                status="passing",
+                resolved=True,
+            ),
+            _base_record(
+                repo="beeware/briefcase",
+                number=7,
+                title="Bump x",
+                url="https://github.com/beeware/briefcase/pull/7",
+                status="pending",
+                last_error="gh exploded",
+            ),
+            _base_record(
+                repo="beeware/briefcase",
+                number=8,
+                title="Bump y",
+                url="https://github.com/beeware/briefcase/pull/8",
+                status="externally_resolved",
+                resolved=True,
+                externally_resolved=True,
+            ),
         ],
     }
 
@@ -777,18 +959,26 @@ def _report_state():
 def test_render_report_header_and_counts():
     report = render_report(_report_state(), now="2026-10-25T21:00:00Z")
     assert report.startswith("## Dependabot CI Status — 2026-10-25T21:00:00Z")
-    assert ("Approved: 1   Awaiting manual approval: 1   Pending: 1   Retrying: 1   "
-            "Gave up: 1 (restart limit: 0, pre-commit: 1, gh errors: 0)   "
-            "Restarted this pass: 1") in report
+    assert (
+        "Approved: 1   Awaiting manual approval: 1   Pending: 1   Retrying: 1   "
+        "Gave up: 1 (restart limit: 0, pre-commit: 1, gh errors: 0)   "
+        "Restarted this pass: 1"
+    ) in report
 
 
 def test_render_report_groups_and_sorts_projects():
     report = render_report(_report_state(), now="t")
-    briefcase = report.index("- [beeware/briefcase](https://github.com/beeware/briefcase/pulls?q=is:pr+is:open+author:app/dependabot)")
+    briefcase = report.index(
+        "- [beeware/briefcase](https://github.com/beeware/briefcase/pulls?q=is:pr+is:open+author:app/dependabot)"
+    )
     toga = report.index("- [beeware/toga](")
     assert briefcase < toga
-    pr1 = report.index("[#1 Bump a from 1.0 to 1.1](https://github.com/beeware/toga/pull/1) — retrying (1/2)")
-    pr2 = report.index("[#2 Bump b from 1.0 to 1.1](https://github.com/beeware/toga/pull/2) — passing (approved)")
+    pr1 = report.index(
+        "[#1 Bump a from 1.0 to 1.1](https://github.com/beeware/toga/pull/1) — retrying (1/2)"
+    )
+    pr2 = report.index(
+        "[#2 Bump b from 1.0 to 1.1](https://github.com/beeware/toga/pull/2) — passing (approved)"
+    )
     assert pr1 < pr2
 
 
@@ -803,15 +993,19 @@ def test_render_report_externally_resolved_not_in_tracked():
     tracked = report.split("### Tracked projects")[1].split("###")[0]
     assert "#8" not in tracked
     assert "### Externally resolved (no longer tracked)" in report
-    assert ("- [beeware/briefcase#8](https://github.com/beeware/briefcase/pull/8)"
-            " — closed or merged outside this skill") in report
+    assert (
+        "- [beeware/briefcase#8](https://github.com/beeware/briefcase/pull/8)"
+        " — closed or merged outside this skill"
+    ) in report
 
 
 def test_render_report_major_bump_section_marks_missing_analysis():
     report = render_report(_report_state(), now="t")
     assert "### Major version bumps — passed CI, needs manual approval" in report
-    assert ("- [beeware/briefcase#6](https://github.com/beeware/briefcase/pull/6)"
-            " — pillow 12.0 → 13.0") in report
+    assert (
+        "- [beeware/briefcase#6](https://github.com/beeware/briefcase/pull/6)"
+        " — pillow 12.0 → 13.0"
+    ) in report
     assert "ANALYSIS PENDING" in report
 
 
@@ -826,18 +1020,27 @@ def test_render_report_major_bump_section_uses_stored_analysis():
 def test_render_report_precommit_in_gave_up_section():
     report = render_report(_report_state(), now="t")
     section = report.split("### Gave up — needs manual intervention")[1].split("###")[0]
-    assert "- [beeware/briefcase#5](https://github.com/beeware/briefcase/pull/5)" in section
+    assert (
+        "- [beeware/briefcase#5](https://github.com/beeware/briefcase/pull/5)"
+        in section
+    )
 
 
 def test_render_report_errors_section():
     report = render_report(_report_state(), now="t")
     assert "### Errors (gh CLI failures — will retry next cycle)" in report
-    assert ("- [beeware/briefcase#7](https://github.com/beeware/briefcase/pull/7)"
-            " — gh exploded") in report
+    assert (
+        "- [beeware/briefcase#7](https://github.com/beeware/briefcase/pull/7)"
+        " — gh exploded"
+    ) in report
 
 
 def test_render_report_omits_empty_sections():
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(status="pending")]}
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(status="pending")],
+    }
     report = render_report(state, now="t")
     assert "### Major version bumps" not in report
     assert "### Externally resolved" not in report
@@ -853,12 +1056,17 @@ def test_render_report_does_not_include_pr_bodies():
 
 # --- CLI: report is the default output ----------------------------------
 
+
 def test_main_poll_prints_markdown_report_by_default(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr"):
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr"),
+    ):
         main(["--poll", "--state-file", state_file])
     out = capsys.readouterr().out
     assert out.startswith("## Dependabot CI Status — ")
@@ -866,14 +1074,18 @@ def test_main_poll_prints_markdown_report_by_default(tmp_path, capsys):
 
 def test_main_json_flag_prints_state(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     main(["--report", "--json", "--state-file", state_file])
     assert json.loads(capsys.readouterr().out)["prs"][0]["number"] == 100
 
 
 def test_main_report_mode_prints_agent_reminder_on_stderr(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     main(["--report", "--state-file", state_file])
     captured = capsys.readouterr()
     assert "AGENT INSTRUCTION" not in captured.out
@@ -883,33 +1095,46 @@ def test_main_report_mode_prints_agent_reminder_on_stderr(tmp_path, capsys):
 
 def test_main_json_mode_has_no_reminder(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     main(["--report", "--json", "--state-file", state_file])
     assert "AGENT INSTRUCTION" not in capsys.readouterr().err
 
 
 def test_main_poll_wait_sleeps_before_polling(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     order = []
-    with patch("poll.time.sleep", side_effect=lambda s: order.append(("sleep", s))), \
-         patch("poll.poll_once", side_effect=lambda st, f: order.append(("poll",)) or st):
+    with (
+        patch("poll.time.sleep", side_effect=lambda s: order.append(("sleep", s))),
+        patch(
+            "poll.poll_once", side_effect=lambda st, f: order.append(("poll",)) or st
+        ),
+    ):
         main(["--poll", "--wait", "600", "--state-file", state_file])
     assert order == [("sleep", 600), ("poll",)]
 
 
 def test_main_report_timestamp_taken_after_wait(tmp_path, capsys):
     import datetime as dt
+
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     clock = {"now": dt.datetime(2026, 10, 25, 23, 7, 50, tzinfo=dt.timezone.utc)}
 
     def fake_sleep(seconds):
         clock["now"] += dt.timedelta(seconds=seconds)
 
-    with patch("poll.time.sleep", side_effect=fake_sleep), \
-         patch("poll._utcnow", side_effect=lambda: clock["now"]), \
-         patch("poll.poll_once", side_effect=lambda st, f: st):
+    with (
+        patch("poll.time.sleep", side_effect=fake_sleep),
+        patch("poll._utcnow", side_effect=lambda: clock["now"]),
+        patch("poll.poll_once", side_effect=lambda st, f: st),
+    ):
         main(["--poll", "--wait", "600", "--state-file", state_file])
     out = capsys.readouterr().out
     assert "## Dependabot CI Status — 2026-10-25 23:17:50 UTC" in out
@@ -923,7 +1148,9 @@ def test_main_wait_rejected_without_poll(tmp_path):
 
 def test_main_report_does_not_poll(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     with patch("poll.poll_once") as mock_poll:
         main(["--report", "--state-file", state_file])
     mock_poll.assert_not_called()
@@ -932,25 +1159,36 @@ def test_main_report_does_not_poll(tmp_path, capsys):
 
 def test_main_set_analysis_stores_text_and_prints_report(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    record = _base_record(repo="beeware/toga", number=9, is_major=True,
-                          status="passing", resolved=True)
+    record = _base_record(
+        repo="beeware/toga", number=9, is_major=True, status="passing", resolved=True
+    )
     save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [record]})
-    main(["--set-analysis", "beeware/toga#9", "--analysis", "Looks fine.",
-          "--state-file", state_file])
+    main(
+        [
+            "--set-analysis",
+            "beeware/toga#9",
+            "--analysis",
+            "Looks fine.",
+            "--state-file",
+            state_file,
+        ]
+    )
     assert load_state(state_file)["prs"][0]["analysis"] == "Looks fine."
     assert "Looks fine." in capsys.readouterr().out
 
 
 # --- loop continuation: per-PR limits never end the whole loop ------------
 
-from poll import loop_should_continue, MAX_CONSECUTIVE_ERRORS
-
 
 def test_loop_continues_when_one_pr_hit_retry_limit_but_others_pending():
-    state = {"prs": [
-        _base_record(number=1, status="failed_limit_reached", resolved=True, restart_count=2),
-        _base_record(number=2, status="pending"),
-    ]}
+    state = {
+        "prs": [
+            _base_record(
+                number=1, status="failed_limit_reached", resolved=True, restart_count=2
+            ),
+            _base_record(number=2, status="pending"),
+        ]
+    }
     assert loop_should_continue(state) is True
 
 
@@ -960,34 +1198,42 @@ def test_loop_continues_while_any_pr_retrying():
 
 
 def test_loop_stops_when_every_pr_approved_or_closed():
-    state = {"prs": [
-        _base_record(number=3, status="passing", approved=True, resolved=True),
-        _base_record(number=4, status="externally_resolved", resolved=True),
-    ]}
+    state = {
+        "prs": [
+            _base_record(number=3, status="passing", approved=True, resolved=True),
+            _base_record(number=4, status="externally_resolved", resolved=True),
+        ]
+    }
     assert loop_should_continue(state) is False
 
 
-@pytest.mark.parametrize("record", [
-    _base_record(status="failed_limit_reached", restart_count=2),
-    _base_record(status="failed_precommit"),
-    _base_record(status="error_limit_reached"),
-    _base_record(status="passing", is_major=True, approved=False),
-])
+@pytest.mark.parametrize(
+    "record",
+    [
+        _base_record(status="failed_limit_reached", restart_count=2),
+        _base_record(status="failed_precommit"),
+        _base_record(status="error_limit_reached"),
+        _base_record(status="passing", is_major=True, approved=False),
+    ],
+)
 def test_loop_continues_while_pr_needs_human(record):
     assert loop_should_continue({"prs": [record]}) is True
 
 
 def test_report_says_continue_when_work_remains():
-    state = {"prs": [
-        _base_record(number=1, status="passing", approved=True, resolved=True),
-        _base_record(number=2, status="pending"),
-    ]}
+    state = {
+        "prs": [
+            _base_record(number=1, status="passing", approved=True, resolved=True),
+            _base_record(number=2, status="pending"),
+        ]
+    }
     report = render_report(state, now="t")
     assert "**Loop status: CONTINUE** — 1 PR(s) still in progress." in report
 
 
 def test_report_continue_line_includes_next_poll_time():
     import datetime as dt
+
     state = {"prs": [_base_record(status="pending")]}
     now = dt.datetime(2026, 10, 25, 22, 36, 53, tzinfo=dt.timezone.utc)
     report = render_report(state, now=now)
@@ -997,10 +1243,13 @@ def test_report_continue_line_includes_next_poll_time():
 
 def test_report_says_done_when_all_resolved():
     state = {"prs": [_base_record(status="passing", approved=True, resolved=True)]}
-    assert "**Loop status: DONE** — every PR is resolved." in render_report(state, now="t")
+    assert "**Loop status: DONE** — every PR is resolved." in render_report(
+        state, now="t"
+    )
 
 
 # --- persistent gh errors are a per-PR limit too --------------------------
+
 
 def test_poll_once_counts_consecutive_errors(tmp_path):
     state_file = str(tmp_path / "state.json")
@@ -1013,9 +1262,15 @@ def test_poll_once_counts_consecutive_errors(tmp_path):
 
 def test_poll_once_resets_error_count_on_success(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record(error_count=2)]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    state = {
+        "generated_at": "x",
+        "orgs": ["beeware"],
+        "prs": [_base_record(error_count=2)],
+    }
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         poll_once(state, state_file)
     assert state["prs"][0]["error_count"] == 0
 
@@ -1031,8 +1286,10 @@ def test_poll_once_gives_up_on_pr_after_max_consecutive_errors(tmp_path):
             raise GhError("permission denied")
         return True
 
-    with patch("poll.check_pr_still_open", side_effect=fake_open), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    with (
+        patch("poll.check_pr_still_open", side_effect=fake_open),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         poll_once(state, state_file)
     first, second = state["prs"]
     assert first["status"] == "error_limit_reached"
@@ -1044,11 +1301,17 @@ def test_poll_once_gives_up_on_pr_after_max_consecutive_errors(tmp_path):
 
 
 def test_render_report_error_limit_label_and_count():
-    state = {"prs": [
-        _base_record(number=1, status="error_limit_reached", resolved=True,
-                     last_error="permission denied"),
-        _base_record(number=2, status="pending"),
-    ]}
+    state = {
+        "prs": [
+            _base_record(
+                number=1,
+                status="error_limit_reached",
+                resolved=True,
+                last_error="permission denied",
+            ),
+            _base_record(number=2, status="pending"),
+        ]
+    }
     report = render_report(state, now="t")
     assert "— gave up (gh errors, needs manual check)" in report
     assert "Gave up: 1 (restart limit: 0, pre-commit: 0, gh errors: 1)" in report
@@ -1056,16 +1319,24 @@ def test_render_report_error_limit_label_and_count():
 
 def test_main_set_analysis_unknown_pr_exits(tmp_path):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
+    save_state(
+        state_file, {"generated_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
     with pytest.raises(SystemExit) as exc_info:
-        main(["--set-analysis", "beeware/toga#999", "--analysis", "x",
-              "--state-file", state_file])
+        main(
+            [
+                "--set-analysis",
+                "beeware/toga#999",
+                "--analysis",
+                "x",
+                "--state-file",
+                state_file,
+            ]
+        )
     assert "999" in str(exc_info.value)
 
 
 # --- manual approval of major bumps ---------------------------------------
-
-from poll import has_manual_approval
 
 
 def test_has_manual_approval_true_for_any_reviewer_latest_approved():
@@ -1079,14 +1350,20 @@ def test_has_manual_approval_false_with_no_reviews():
 
 
 def test_has_manual_approval_false_when_approval_dismissed():
-    with patch("poll.run_gh",
-               return_value=_reviews_json(("alice", "APPROVED"), ("alice", "DISMISSED"))):
+    with patch(
+        "poll.run_gh",
+        return_value=_reviews_json(("alice", "APPROVED"), ("alice", "DISMISSED")),
+    ):
         assert has_manual_approval("o/r", 1) is False
 
 
 def test_has_manual_approval_true_if_one_reviewer_still_approves():
-    with patch("poll.run_gh", return_value=_reviews_json(
-            ("alice", "APPROVED"), ("bob", "CHANGES_REQUESTED"), ("alice", "COMMENTED"))):
+    with patch(
+        "poll.run_gh",
+        return_value=_reviews_json(
+            ("alice", "APPROVED"), ("bob", "CHANGES_REQUESTED"), ("alice", "COMMENTED")
+        ),
+    ):
         assert has_manual_approval("o/r", 1) is True
 
 
@@ -1094,10 +1371,12 @@ def test_poll_once_marks_major_approved_when_manual_approval_given(tmp_path):
     state_file = str(tmp_path / "state.json")
     record = _base_record(is_major=True, status="passing", analysis="Fine.")
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.has_manual_approval", return_value=True), \
-         patch("poll.approve_pr") as mock_approve:
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.has_manual_approval", return_value=True),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["approved"] is True
@@ -1106,8 +1385,14 @@ def test_poll_once_marks_major_approved_when_manual_approval_given(tmp_path):
 
 
 def test_render_report_manually_approved_major_label_and_no_analysis():
-    record = _base_record(number=6, is_major=True, status="passing", approved=True,
-                          resolved=True, analysis="SHOULD-NOT-APPEAR")
+    record = _base_record(
+        number=6,
+        is_major=True,
+        status="passing",
+        approved=True,
+        resolved=True,
+        analysis="SHOULD-NOT-APPEAR",
+    )
     report = render_report({"prs": [record]}, now="t")
     assert "— passing (approved)" in report
     assert "### Major version bumps" not in report
@@ -1117,19 +1402,26 @@ def test_render_report_manually_approved_major_label_and_no_analysis():
 
 # --- gave-up / failure states are transient -------------------------------
 
-@pytest.mark.parametrize("status,restart_count", [
-    ("failed_limit_reached", 2),
-    ("failed_precommit", 0),
-    ("error_limit_reached", 0),
-])
+
+@pytest.mark.parametrize(
+    "status,restart_count",
+    [
+        ("failed_limit_reached", 2),
+        ("failed_precommit", 0),
+        ("error_limit_reached", 0),
+    ],
+)
 def test_poll_once_rechecks_transient_states(tmp_path, status, restart_count):
     state_file = str(tmp_path / "state.json")
-    record = _base_record(status=status, restart_count=restart_count,
-                          error_count=MAX_CONSECUTIVE_ERRORS)
+    record = _base_record(
+        status=status, restart_count=restart_count, error_count=MAX_CONSECUTIVE_ERRORS
+    )
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True) as mock_open, \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr") as mock_approve:
+    with (
+        patch("poll.check_pr_still_open", return_value=True) as mock_open,
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr") as mock_approve,
+    ):
         result = poll_once(state, state_file)
     mock_open.assert_called_once()
     record = result["prs"][0]
@@ -1144,8 +1436,10 @@ def test_poll_once_detects_manual_restart(tmp_path, status):
     state_file = str(tmp_path / "state.json")
     record = _base_record(status=status, restart_count=2)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         result = poll_once(state, state_file)
     record = result["prs"][0]
     assert record["status"] == "pending"
@@ -1157,11 +1451,19 @@ def test_poll_once_does_not_auto_restart_after_manual_restart_fails_again(tmp_pa
     state_file = str(tmp_path / "state.json")
     record = _base_record(status="pending", restart_count=2, manually_restarted=True)
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
-    failed = [{"bucket": "fail", "name": "Test", "workflow": "CI",
-               "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2"}]
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=failed), \
-         patch("poll.rerun_failed_run") as mock_rerun:
+    failed = [
+        {
+            "bucket": "fail",
+            "name": "Test",
+            "workflow": "CI",
+            "link": "https://github.com/beeware/briefcase/actions/runs/1/job/2",
+        }
+    ]
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=failed),
+        patch("poll.rerun_failed_run") as mock_rerun,
+    ):
         result = poll_once(state, state_file)
     assert result["prs"][0]["status"] == "failed_limit_reached"
     assert result["prs"][0]["manually_restarted"] is False
@@ -1170,7 +1472,9 @@ def test_poll_once_does_not_auto_restart_after_manual_restart_fails_again(tmp_pa
 
 def test_poll_once_error_limit_stays_gave_up_while_errors_continue(tmp_path):
     state_file = str(tmp_path / "state.json")
-    record = _base_record(status="error_limit_reached", error_count=MAX_CONSECUTIVE_ERRORS)
+    record = _base_record(
+        status="error_limit_reached", error_count=MAX_CONSECUTIVE_ERRORS
+    )
     state = {"generated_at": "x", "orgs": ["beeware"], "prs": [record]}
     with patch("poll.check_pr_still_open", side_effect=GhError("still broken")):
         result = poll_once(state, state_file)
@@ -1179,37 +1483,60 @@ def test_poll_once_error_limit_stays_gave_up_while_errors_continue(tmp_path):
 
 
 def test_render_report_gave_up_section_lists_links():
-    state = {"prs": [
-        _base_record(number=1, url="https://github.com/beeware/briefcase/pull/1",
-                     status="failed_limit_reached", restart_count=2),
-        _base_record(number=2, url="https://github.com/beeware/briefcase/pull/2",
-                     status="error_limit_reached", last_error="nope"),
-    ]}
+    state = {
+        "prs": [
+            _base_record(
+                number=1,
+                url="https://github.com/beeware/briefcase/pull/1",
+                status="failed_limit_reached",
+                restart_count=2,
+            ),
+            _base_record(
+                number=2,
+                url="https://github.com/beeware/briefcase/pull/2",
+                status="error_limit_reached",
+                last_error="nope",
+            ),
+        ]
+    }
     report = render_report(state, now="t")
     assert "### Gave up — needs manual intervention (re-checked every pass)" in report
     section = report.split("### Gave up")[1].split("###")[0]
-    assert "[beeware/briefcase#1](https://github.com/beeware/briefcase/pull/1)" in section
-    assert "[beeware/briefcase#2](https://github.com/beeware/briefcase/pull/2)" in section
+    assert (
+        "[beeware/briefcase#1](https://github.com/beeware/briefcase/pull/1)" in section
+    )
+    assert (
+        "[beeware/briefcase#2](https://github.com/beeware/briefcase/pull/2)" in section
+    )
 
 
 # --- every PR reference is a link ----------------------------------------
 
+
 def test_render_report_every_pr_reference_is_a_link():
     import re
+
     state = _report_state()
     state["prs"][3]["analysis"] = "ok"  # pillow major
-    state["prs"].append(_base_record(repo="beeware/briefcase", number=9,
-                                     url="https://github.com/beeware/briefcase/pull/9",
-                                     status="error_limit_reached", last_error="x"))
+    state["prs"].append(
+        _base_record(
+            repo="beeware/briefcase",
+            number=9,
+            url="https://github.com/beeware/briefcase/pull/9",
+            status="error_limit_reached",
+            last_error="x",
+        )
+    )
     report = render_report(state, now="t")
     # Any "owner/repo#N" mention must be inside a markdown link label.
     for match in re.finditer(r"[\w.-]+/[\w.-]+#\d+", report):
         start = match.start()
         assert report[start - 1] == "[", f"unlinked PR reference: {match.group(0)}"
-        assert report[match.end():match.end() + 2] == "](", match.group(0)
+        assert report[match.end() : match.end() + 2] == "](", match.group(0)
 
 
 # --- run start datestamp and cleanup --------------------------------------
+
 
 def test_init_state_records_started_at(tmp_path):
     state_file = str(tmp_path / "state.json")
@@ -1217,15 +1544,21 @@ def test_init_state_records_started_at(tmp_path):
         state = init_state(orgs=["beeware"], hours=24, state_file=state_file)
     assert "started_at" in state
     import datetime as dt
+
     dt.datetime.fromisoformat(state["started_at"])  # parseable ISO timestamp
 
 
 def test_poll_once_preserves_started_at(tmp_path):
     state_file = str(tmp_path / "state.json")
-    state = {"started_at": "2026-11-03T09:00:00+00:00", "orgs": ["beeware"],
-             "prs": [_base_record()]}
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    state = {
+        "started_at": "2026-11-03T09:00:00+00:00",
+        "orgs": ["beeware"],
+        "prs": [_base_record()],
+    }
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         poll_once(state, state_file)
     assert load_state(state_file)["started_at"] == "2026-11-03T09:00:00+00:00"
 
@@ -1237,11 +1570,19 @@ def test_render_report_shows_run_start():
 
 def test_main_poll_removes_state_file_when_done(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"started_at": "2026-11-03T09:00:00+00:00",
-                            "orgs": ["beeware"], "prs": [_base_record()]})
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]), \
-         patch("poll.approve_pr"):
+    save_state(
+        state_file,
+        {
+            "started_at": "2026-11-03T09:00:00+00:00",
+            "orgs": ["beeware"],
+            "prs": [_base_record()],
+        },
+    )
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pass"}]),
+        patch("poll.approve_pr"),
+    ):
         main(["--poll", "--state-file", state_file])
     out = capsys.readouterr().out
     assert "**Loop status: DONE**" in out
@@ -1251,16 +1592,26 @@ def test_main_poll_removes_state_file_when_done(tmp_path, capsys):
 
 def test_main_poll_keeps_state_file_while_continuing(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"started_at": "x", "orgs": ["beeware"], "prs": [_base_record()]})
-    with patch("poll.check_pr_still_open", return_value=True), \
-         patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]):
+    save_state(
+        state_file, {"started_at": "x", "orgs": ["beeware"], "prs": [_base_record()]}
+    )
+    with (
+        patch("poll.check_pr_still_open", return_value=True),
+        patch("poll.fetch_pr_checks", return_value=[{"bucket": "pending"}]),
+    ):
         main(["--poll", "--state-file", state_file])
     assert os.path.exists(state_file)
 
 
 def test_main_report_does_not_remove_state_file_even_if_done(tmp_path, capsys):
     state_file = str(tmp_path / "state.json")
-    save_state(state_file, {"started_at": "x", "orgs": ["beeware"],
-                            "prs": [_base_record(status="passing", approved=True, resolved=True)]})
+    save_state(
+        state_file,
+        {
+            "started_at": "x",
+            "orgs": ["beeware"],
+            "prs": [_base_record(status="passing", approved=True, resolved=True)],
+        },
+    )
     main(["--report", "--state-file", state_file])
     assert os.path.exists(state_file)

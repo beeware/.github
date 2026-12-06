@@ -171,7 +171,9 @@ def build_pr_record(pr: dict) -> dict:
 
 def init_state(orgs: list[str], hours: int, state_file: str) -> dict:
     """Discover recent Dependabot PRs and write the initial tracking state."""
-    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        hours=hours
+    )
     since_iso = since.strftime("%Y-%m-%d")
     raw_prs = discover_prs(orgs=orgs, since_iso=since_iso)
     state = {
@@ -201,9 +203,13 @@ _RUN_ID_RE = re.compile(r"/actions/runs/(\d+)")
 def fetch_pr_checks(repo: str, number: int) -> list[dict]:
     """Fetch CI check status for a PR via `gh pr checks`."""
     args = [
-        "pr", "checks", str(number),
-        "--repo", repo,
-        "--json", "name,state,link,bucket,workflow",
+        "pr",
+        "checks",
+        str(number),
+        "--repo",
+        repo,
+        "--json",
+        "name,state,link,bucket,workflow",
     ]
     output = run_gh(args)
     return json.loads(output)
@@ -348,7 +354,9 @@ def poll_once(state: dict, state_file: str) -> dict:
         try:
             if not check_pr_still_open(repo, number):
                 record["externally_resolved"] = True
-                record["externally_resolved_note"] = "closed or merged outside this skill"
+                record["externally_resolved_note"] = (
+                    "closed or merged outside this skill"
+                )
                 record["resolved"] = True
                 record["status"] = "externally_resolved"
             else:
@@ -423,10 +431,14 @@ def loop_should_continue(state: dict) -> bool:
 
 
 def _awaiting_manual_approval(record: dict) -> bool:
-    return record["is_major"] and record["status"] == "passing" and not record["approved"]
+    return (
+        record["is_major"] and record["status"] == "passing" and not record["approved"]
+    )
 
 
-ANALYSIS_PENDING = "_ANALYSIS PENDING — run release-note analysis and record it with --set-analysis._"
+ANALYSIS_PENDING = (
+    "_ANALYSIS PENDING — run release-note analysis and record it with --set-analysis._"
+)
 
 
 def _pr_link(record: dict) -> str:
@@ -470,7 +482,9 @@ def render_report(state: dict, now: str | None = None) -> str:
         now = _utcnow()
     next_poll = None
     if isinstance(now, datetime.datetime):
-        next_poll = (now + datetime.timedelta(seconds=POLL_INTERVAL_SECONDS)).strftime("%H:%M:%S UTC")
+        next_poll = (now + datetime.timedelta(seconds=POLL_INTERVAL_SECONDS)).strftime(
+            "%H:%M:%S UTC"
+        )
         now = now.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     prs = state["prs"]
@@ -503,8 +517,12 @@ def render_report(state: dict, now: str | None = None) -> str:
         lines.append(
             f"- [{repo}](https://github.com/{repo}/pulls?q=is:pr+is:open+author:app/dependabot)"
         )
-        for p in sorted((p for p in tracked if p["repo"] == repo), key=lambda p: p["number"]):
-            lines.append(f"  - [#{p['number']} {p['title']}]({p['url']}) — {_status_label(p)}")
+        for p in sorted(
+            (p for p in tracked if p["repo"] == repo), key=lambda p: p["number"]
+        ):
+            lines.append(
+                f"  - [#{p['number']} {p['title']}]({p['url']}) — {_status_label(p)}"
+            )
 
     def by_pr(p: dict) -> tuple:
         return (p["repo"], p["number"])
@@ -524,14 +542,21 @@ def render_report(state: dict, now: str | None = None) -> str:
 
     gave_up = sorted((p for p in tracked if p["status"] in GAVE_UP_STATUSES), key=by_pr)
     if gave_up:
-        lines += ["", "### Gave up — needs manual intervention (re-checked every pass)", ""]
+        lines += [
+            "",
+            "### Gave up — needs manual intervention (re-checked every pass)",
+            "",
+        ]
         for p in gave_up:
             lines.append(f"- {_pr_link(p)} — {_status_label(p)} — {p['title']}")
 
     if external:
         lines += ["", "### Externally resolved (no longer tracked)", ""]
         for p in sorted(external, key=by_pr):
-            note = p.get("externally_resolved_note") or "closed or merged outside this skill"
+            note = (
+                p.get("externally_resolved_note")
+                or "closed or merged outside this skill"
+            )
             lines.append(f"- {_pr_link(p)} — {note}")
 
     errored = sorted((p for p in prs if p.get("last_error")), key=by_pr)
@@ -545,7 +570,9 @@ def render_report(state: dict, now: str | None = None) -> str:
     if loop_should_continue(state):
         line = f"**Loop status: CONTINUE** — {in_progress} PR(s) still in progress."
         if next_poll:
-            line += f" Next poll at {next_poll} (in {POLL_INTERVAL_SECONDS // 60} minutes)."
+            line += (
+                f" Next poll at {next_poll} (in {POLL_INTERVAL_SECONDS // 60} minutes)."
+            )
         lines.append(line)
     else:
         lines.append("**Loop status: DONE** — every PR is resolved.")
@@ -583,33 +610,49 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--init", action="store_true", help="Discover PRs and initialize state.")
-    mode.add_argument("--poll", action="store_true", help="Run one polling pass over tracked PRs.")
-    mode.add_argument("--report", action="store_true", help="Print the report without polling.")
     mode.add_argument(
-        "--set-analysis", metavar="OWNER/REPO#N",
+        "--init", action="store_true", help="Discover PRs and initialize state."
+    )
+    mode.add_argument(
+        "--poll", action="store_true", help="Run one polling pass over tracked PRs."
+    )
+    mode.add_argument(
+        "--report", action="store_true", help="Print the report without polling."
+    )
+    mode.add_argument(
+        "--set-analysis",
+        metavar="OWNER/REPO#N",
         help="Store major-bump release-note analysis (with --analysis) for one PR.",
     )
     parser.add_argument("--analysis", help="Analysis text for --set-analysis.")
     parser.add_argument(
-        "--wait", type=int, default=0, metavar="SECONDS",
+        "--wait",
+        type=int,
+        default=0,
+        metavar="SECONDS",
         help="With --poll: sleep this long first, then poll (the report is "
-             "timestamped when the poll actually runs).",
+        "timestamped when the poll actually runs).",
     )
     parser.add_argument(
-        "--json", action="store_true",
+        "--json",
+        action="store_true",
         help="Print the full JSON state (including PR bodies) instead of the report.",
     )
     parser.add_argument(
-        "--org", action="append", dest="orgs",
+        "--org",
+        action="append",
+        dest="orgs",
         help="GitHub org to search (repeatable). Default: beeware, dmgbuild.",
     )
     parser.add_argument(
-        "--hours", type=int, default=24,
+        "--hours",
+        type=int,
+        default=24,
         help="How many hours back to search for new PRs (--init only). Default: 24.",
     )
     parser.add_argument(
-        "--state-file", default=DEFAULT_STATE_FILE,
+        "--state-file",
+        default=DEFAULT_STATE_FILE,
         help=f"Path to the JSON state file. Default: {DEFAULT_STATE_FILE}",
     )
     return parser
