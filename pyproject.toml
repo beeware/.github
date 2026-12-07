@@ -4,7 +4,7 @@ pre-commit = [
 ]
 
 [tool.rumdl]
-exclude = [".github/*.md"]
+exclude = [".github/*.md", "skills/**/*.md"]
 respect-gitignore = true
 
 # MD007: List leading spaces - CoC nested lists only render on both GitHub and website with 5 spaces.
