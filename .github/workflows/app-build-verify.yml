@@ -455,6 +455,12 @@ jobs:
 
         briefcase create linux flatpak ${CREATE_OPTIONS} ${BRIEFCASE_VERBOSITY}
         briefcase build linux flatpak ${BRIEFCASE_VERBOSITY}
+
+        # The runner has a user session bus, but doesn't export its address. Without
+        # DBUS_SESSION_BUS_ADDRESS, Flatpak doesn't give the sandbox a session bus, so
+        # anything that uses `flatpak-spawn --sandbox` (such as glycin, the image
+        # loader used by GNOME 49+ runtimes) fails.
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
         xvfb-run briefcase run linux flatpak ${BRIEFCASE_VERBOSITY}
         briefcase package linux flatpak --adhoc-sign ${BRIEFCASE_VERBOSITY}
 
