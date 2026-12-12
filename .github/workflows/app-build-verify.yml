@@ -328,12 +328,12 @@ jobs:
       env:
         CREATE_OPTIONS: ${{ steps.output-format.outputs.template-override }} ${{ inputs.create-options }}
       run: |
-        briefcase create linux system --target fedora:41 ${CREATE_OPTIONS} ${BRIEFCASE_VERBOSITY}
-        briefcase build linux system --target fedora:41 ${BRIEFCASE_VERBOSITY}
-        xvfb-run briefcase run linux system --target fedora:41 ${BRIEFCASE_VERBOSITY}
-        briefcase package linux system --target fedora:41 --adhoc-sign ${BRIEFCASE_VERBOSITY}
+        briefcase create linux system --target fedora:45 ${CREATE_OPTIONS} ${BRIEFCASE_VERBOSITY}
+        briefcase build linux system --target fedora:45 ${BRIEFCASE_VERBOSITY}
+        xvfb-run briefcase run linux system --target fedora:45 ${BRIEFCASE_VERBOSITY}
+        briefcase package linux system --target fedora:45 --adhoc-sign ${BRIEFCASE_VERBOSITY}
 
-        docker run --volume $(pwd)/dist:/dist fedora:41 \
+        docker run --volume $(pwd)/dist:/dist fedora:45 \
           sh -c "yum -y install --downloadonly /dist/*-0.0.1-1.fc*.$(rpm --eval '%_arch').rpm"
 
     - name: Build Linux System Project (Arch, Dockerized)
