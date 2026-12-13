@@ -4,7 +4,7 @@ Usage::
 
     python scripts/brutus_comments.py
 
-Run every 15 minutes by .github/workflows/brutus-comments.yml. Each run finds
+Run every hour by .github/workflows/brutus-comments.yml. Each run finds
 the open issues and pull requests in the `GITHUB_REPOSITORY_OWNER` organization
 that changed recently, and posts any comments they need, following the rules in
 .github/brutus-comments.toml:
@@ -39,8 +39,8 @@ from _github import API_ROOT, api_get
 
 CONFIG = Path(__file__).parents[1] / ".github" / "brutus-comments.toml"
 TEAM = {"OWNER", "MEMBER", "COLLABORATOR"}
-# How far back each run looks for activity. The workflow runs every 15
-# minutes; the overlap covers runs that GitHub delays or skips.
+# How far back each run looks for activity. The workflow runs every hour; the
+# overlap covers runs that GitHub delays or skips.
 LOOKBACK = timedelta(hours=6)
 
 

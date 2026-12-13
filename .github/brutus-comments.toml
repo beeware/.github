@@ -1,5 +1,5 @@
 # Comments that Brutus posts on issues and pull requests across the beeware
-# organization. Every 15 minutes, .github/workflows/brutus-comments.yml runs
+# organization. Every hour, .github/workflows/brutus-comments.yml runs
 # scripts/brutus_comments.py, which checks recent activity against the rules
 # below. Messages are Markdown.
 

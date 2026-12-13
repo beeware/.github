@@ -2,9 +2,9 @@ name: Brutus comments
 
 on:
   schedule:
-    # Every 15 minutes, avoiding the top of the hour, when GitHub most often
+    # Every hour at 20 past, avoiding the top of the hour, when GitHub most often
     # delays scheduled runs.
-    - cron: "7,22,37,52 * * * *"
+    - cron: "20 * * * *"
   workflow_dispatch:
     inputs:
       dry-run:
