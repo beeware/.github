@@ -1,0 +1,40 @@
+# Comments that Brutus posts on issues and pull requests across the beeware
+# organization. Every 15 minutes, .github/workflows/brutus-comments.yml runs
+# scripts/brutus_comments.py, which checks recent activity against the rules
+# below. Messages are Markdown.
+
+# The out-of-office notice. During an away period, it's posted once on an issue
+# or pull request where a contributor is waiting: they opened it or commented on
+# it, and no team member has commented since. In the message:
+#
+# - {author} becomes an @-mention of that contributor.
+# - {comment_type} becomes "contribution" if they opened the issue or pull
+#   request, or "comment" if they commented on it.
+# - {return_date} becomes the day after the away period ends, such as
+#   "Tuesday, January 5".
+[away]
+message = """
+Hello, {author}! I'm Brutus, the BeeWare project's automated worker bee. Thank you for your {comment_type}! The Bee Team is currently away, so replies will be slower than usual. You can expect a response within ten business days. We appreciate your patience, and we'll respond as soon as we can.
+"""
+# One line per away period, with its name in a comment for our own reference.
+# The dates are inclusive, in UTC.
+dates = [
+    { start = 2026-12-12, end = 2027-01-10 },  # End-of-year holidays 2026
+]
+
+# Posted once on a contributor's pull request (not a draft) when any of the
+# listed checks fails on its latest commit. A check matches by its full name, as
+# shown in the pull request's checks list, or by the part after the "/".
+# {failed_checks} becomes a list of links to the checks that failed. To post a
+# different message for other checks, add another [failed-checks.<name>] table.
+[failed-checks.basic]
+checks = ["Pre-commit Checks", "Towncrier Checks", "Check PR template"]
+message = """
+Hello! I'm Brutus, the BeeWare project's automated worker bee. Thank you for the contribution. Some of the basic checks have failed:
+
+{failed_checks}
+
+Each link shows what went wrong. Once you've fixed it, push the changes to this branch, and the checks will run again.
+
+BeeWare contributors are all expected to follow the [Contribution guide](https://beeware.org/contributing/guide/). If you have questions, check there first.
+"""
