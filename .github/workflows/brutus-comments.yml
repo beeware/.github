@@ -23,7 +23,7 @@ defaults:
 jobs:
   comment:
     name: Post Brutus comments
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     # Comments are posted with BRUTUS_PAT_TOKEN, so the job's own GITHUB_TOKEN
     # needs no permissions.
