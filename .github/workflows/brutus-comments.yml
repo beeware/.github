@@ -1,0 +1,42 @@
+name: Brutus comments
+
+on:
+  schedule:
+    # Every hour at 20 past, avoiding the top of the hour, when GitHub most often
+    # delays scheduled runs.
+    - cron: "20 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "List the comments that would be posted, without posting them."
+        type: boolean
+        default: true
+
+# Never run two passes at once, or a thread could get the same comment twice.
+concurrency:
+  group: ${{ github.workflow }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  comment:
+    name: Post Brutus comments
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    # Comments are posted with BRUTUS_PAT_TOKEN, so the job's own GITHUB_TOKEN
+    # needs no permissions.
+    permissions: {}
+    steps:
+    - name: Checkout beeware/.github
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+
+    # The comments, and when to post them, are set in .github/brutus-comments.toml.
+    - name: Comment on new activity
+      env:
+        GITHUB_TOKEN: ${{ secrets.BRUTUS_PAT_TOKEN }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: python3 scripts/brutus_comments.py
