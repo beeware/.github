@@ -201,6 +201,10 @@ def messages_for(
             yield rule, message
 
 
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
 def main() -> None:
     config = tomllib.loads(CONFIG.read_text())
     org = os.environ["GITHUB_REPOSITORY_OWNER"]
@@ -215,6 +219,7 @@ def main() -> None:
         q=f"org:{org} is:open archived:false updated:>={since}",
     )
 
+    posted = 0
     errors = False
     for thread in threads:
         if thread["locked"]:
@@ -223,15 +228,22 @@ def main() -> None:
         for rule, message in messages_for(config, thread, comments, bot, now):
             if dry_run:
                 print(f"Would post {rule} on {thread['html_url']}")
+                posted += 1
                 continue
             try:
                 body = f"{message.strip()}\n\n{marker(rule)}"
                 post_comment(thread["comments_url"], body)
                 print(f"Posted {rule} on {thread['html_url']}")
+                posted += 1
             except urllib.error.HTTPError as e:
                 print(f"Couldn't post {rule} on {thread['html_url']}: {e}")
                 errors = True
 
+    if posted:
+        result = f"{'would post' if dry_run else 'posted'} {plural(posted, 'comment')}"
+    else:
+        result = "nothing to post"
+    print(f"Checked {plural(len(threads), 'thread')} updated since {since}; {result}.")
     sys.exit(1 if errors else 0)
 
 
