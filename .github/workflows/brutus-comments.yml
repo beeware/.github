@@ -2,9 +2,11 @@ name: Brutus comments
 
 on:
   schedule:
-    # Every hour at 20 past, avoiding the top of the hour, when GitHub most often
-    # delays scheduled runs.
-    - cron: "20 * * * *"
+    # Once a day, to catch anything that the runs started by other repositories
+    # missed. Avoids the top of the hour, when GitHub most often delays scheduled
+    # runs.
+    - cron: "20 3 * * *"
+  # Toga and Briefcase start this workflow whenever there's new activity there.
   workflow_dispatch:
     inputs:
       dry-run:

@@ -4,9 +4,10 @@ Usage::
 
     python scripts/brutus_comments.py
 
-Run every hour by .github/workflows/brutus-comments.yml. Each run finds
-the open issues and pull requests in the `GITHUB_REPOSITORY_OWNER` organization
-that changed recently, and posts any comments they need, following the rules in
+Run by .github/workflows/brutus-comments.yml once a day, and whenever there's
+new activity in Toga or Briefcase. Each run finds the open issues and pull
+requests in the `GITHUB_REPOSITORY_OWNER` organization that changed recently,
+and posts any comments they need, following the rules in
 .github/brutus-comments.toml:
 
 - `away`: an out-of-office notice, during an away period, on a thread where a
@@ -39,9 +40,10 @@ from _github import API_ROOT, api_get
 
 CONFIG = Path(__file__).parents[1] / ".github" / "brutus-comments.toml"
 TEAM = {"OWNER", "MEMBER", "COLLABORATOR"}
-# How far back each run looks for activity. The workflow runs every hour; the
-# overlap covers runs that GitHub delays or skips.
+# How far back each run looks for activity. The daily scheduled run looks back
+# further, to catch anything that the other runs missed.
 LOOKBACK = timedelta(hours=6)
+DAILY_LOOKBACK = timedelta(days=7)
 
 
 def utc_midnight(day: date) -> datetime:
@@ -212,7 +214,9 @@ def main() -> None:
     bot = api_get(f"{API_ROOT}/user")["login"]
     now = datetime.now(timezone.utc)
 
-    since = (now - LOOKBACK).strftime("%Y-%m-%dT%H:%M:%SZ")
+    scheduled = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+    lookback = DAILY_LOOKBACK if scheduled else LOOKBACK
+    since = (now - lookback).strftime("%Y-%m-%dT%H:%M:%SZ")
     threads = get_all(
         f"{API_ROOT}/search/issues",
         key="items",
