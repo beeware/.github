@@ -228,20 +228,21 @@ def main() -> None:
     for thread in threads:
         if thread["locked"]:
             continue
-        comments = get_all(thread["comments_url"]) if thread["comments"] else []
-        for rule, message in messages_for(config, thread, comments, bot, now):
-            if dry_run:
-                print(f"Would post {rule} on {thread['html_url']}")
+        # If GitHub returns an error, move on to the next thread. A later run will
+        # check this one again.
+        try:
+            comments = get_all(thread["comments_url"]) if thread["comments"] else []
+            for rule, message in messages_for(config, thread, comments, bot, now):
+                if dry_run:
+                    print(f"Would post {rule} on {thread['html_url']}")
+                else:
+                    body = f"{message.strip()}\n\n{marker(rule)}"
+                    post_comment(thread["comments_url"], body)
+                    print(f"Posted {rule} on {thread['html_url']}")
                 posted += 1
-                continue
-            try:
-                body = f"{message.strip()}\n\n{marker(rule)}"
-                post_comment(thread["comments_url"], body)
-                print(f"Posted {rule} on {thread['html_url']}")
-                posted += 1
-            except urllib.error.HTTPError as e:
-                print(f"Couldn't post {rule} on {thread['html_url']}: {e}")
-                errors = True
+        except urllib.error.URLError as e:
+            print(f"Skipped {thread['html_url']}: {e}")
+            errors = True
 
     if posted:
         result = f"{'would post' if dry_run else 'posted'} {plural(posted, 'comment')}"
