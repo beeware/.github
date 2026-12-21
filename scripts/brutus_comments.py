@@ -226,7 +226,7 @@ def main() -> None:
     posted = 0
     errors = False
     for thread in threads:
-        if thread["locked"]:
+        if thread["locked"] or thread["html_url"] in config["ignore"]:
             continue
         # If GitHub returns an error, move on to the next thread. A later run will
         # check this one again.

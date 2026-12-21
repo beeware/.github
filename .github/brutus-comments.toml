@@ -4,6 +4,11 @@
 # scripts/brutus_comments.py, which checks recent activity against the rules
 # below. Messages are Markdown.
 
+# Issues and pull requests that Brutus never comments on, by URL.
+ignore = [
+    "https://github.com/beeware/toga/issues/5000",
+]
+
 # The out-of-office notice. During an away period, it's posted once on an issue
 # or pull request where a contributor is waiting: they opened it or commented on
 # it, and no team member has commented since. In the message:
