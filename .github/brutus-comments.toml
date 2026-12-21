@@ -3,6 +3,12 @@
 # Briefcase, .github/workflows/brutus-comments.yml runs
 # scripts/brutus_comments.py, which checks recent activity against the rules
 # below. Messages are Markdown.
+#
+# To stop Brutus commenting on an issue or pull request, a team member can
+# include this tag in its description or in any comment on it. It's hidden when
+# the post is displayed:
+#
+#   <!-- brutus-comments: ignore -->
 
 # The out-of-office notice. During an away period, it's posted once on an issue
 # or pull request where a contributor is waiting: they opened it or commented on

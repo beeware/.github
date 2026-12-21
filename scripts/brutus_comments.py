@@ -16,7 +16,9 @@ and posts any comments they need, following the rules in
   the named checks fails.
 
 Each comment carries a hidden marker naming its rule, so it's posted at most
-once per thread (or, for the out-of-office notice, once per away period).
+once per thread (or, for the out-of-office notice, once per away period). A team
+member can include `<!-- brutus-comments: ignore -->` anywhere in a thread to
+stop any more comments being posted there.
 
 The comments are posted as the account that owns the token in `GITHUB_TOKEN`.
 Set `DRY_RUN=true` to print the comments that would be posted, without posting
@@ -99,6 +101,14 @@ def is_contributor(item: dict) -> bool:
 def marker(rule: str) -> str:
     """The hidden marker that identifies a comment posted for `rule`."""
     return f"<!-- brutus-comments: {rule} -->"
+
+
+def is_ignored(thread: dict, comments: list[dict]) -> bool:
+    """Has a team member put the ignore tag anywhere in `thread`?"""
+    return any(
+        not is_contributor(item) and marker("ignore") in (item["body"] or "")
+        for item in [thread, *comments]
+    )
 
 
 def has_posted(
@@ -192,6 +202,8 @@ def messages_for(
     config: dict, thread: dict, comments: list[dict], bot: str, now: datetime
 ) -> Iterator[tuple[str, str]]:
     """Yield `(rule, message)` for each comment that `thread` needs."""
+    if is_ignored(thread, comments):
+        return
     if "away" in config:
         message = away_message(config["away"], thread, comments, bot, now)
         if message:
